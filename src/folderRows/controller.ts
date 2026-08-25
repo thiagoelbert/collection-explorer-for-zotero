@@ -12,58 +12,38 @@ import {
   teardownWindowResizeListener,
   getLastRenderedCollectionID,
   getCurrentSelectionKey,
-  requestNextFrame,
-  cancelFrame,
+  isFolderRowsRenderCurrent,
   setRerenderTrigger,
 } from "./render";
 
 let checkInterval: any = null;
 let collectionSelectCleanup: (() => void) | null = null;
-let collectionSelectionRestore: (() => void) | null = null;
 let rerenderTimer: number | null = null;
-let rafHandle: number | null = null;
 let renderInFlight = false;
 
-/** Clears the last RAF handle so delayed renders don't fire after shutdown. */
-function cancelScheduledFrame() {
-  if (rafHandle) {
-    cancelFrame(rafHandle);
-    rafHandle = null;
-  }
-}
-
-/**
- * Monkey patches `collectionsView.selection.select` so we can detect navigations
- * triggered via keyboard/mouse faster than Zotero's tree events.
- */
-function patchCollectionSelection(pane?: any) {
-  if (collectionSelectionRestore) return;
+/** Uses Zotero's collection-tree event binding without replacing selection methods. */
+function attachCollectionSelectionListener(pane?: any): boolean {
+  if (collectionSelectCleanup) return true;
   try {
     const targetPane = pane || getPane();
-    const selection = targetPane?.collectionsView?.selection;
-    if (!selection || typeof selection.select !== "function") return;
-    if ((selection as any).__zfePatched) return;
+    const onSelect = targetPane?.collectionsView?.onSelect;
+    if (!onSelect?.addListener || !onSelect?.removeListener) return false;
 
-    const originalSelect = selection.select;
-    selection.select = function patchedSelect(this: typeof selection, ...args: any[]) {
-      const result = originalSelect.apply(this, args);
-      try {
-        maybeScheduleRerenderForCollection(120);
-      } catch (_err) { /* ignored */ }
-      return result;
+    const handleSelect = () => {
+      maybeScheduleRerenderForCollection(80);
     };
-    (selection as any).__zfePatched = true;
-    collectionSelectionRestore = () => {
+    onSelect.addListener(handleSelect);
+    collectionSelectCleanup = () => {
       try {
-        selection.select = originalSelect;
-      } catch (_err) { /* ignored */ }
-      try {
-        delete (selection as any).__zfePatched;
-      } catch (_err) { /* ignored */ }
-      collectionSelectionRestore = null;
+        onSelect.removeListener(handleSelect);
+      } catch (_err) {
+        /* ignored */
+      }
+      collectionSelectCleanup = null;
     };
+    return true;
   } catch (_err) {
-    // Swallow errors from best-effort patching.
+    return false;
   }
 }
 
@@ -98,26 +78,25 @@ function findCollectionsTreeElement(): HTMLElement | null {
  * collapsing rapid successive collection changes.
  */
 export function scheduleRerender(delay = 90) {
-  if (rerenderTimer) {
+  if (rerenderTimer !== null) {
     clearTimeout(rerenderTimer);
     rerenderTimer = null;
   }
-  cancelScheduledFrame();
 
   rerenderTimer = setTimeout(() => {
-    rafHandle = requestNextFrame(() => {
-      if (renderInFlight) return;
-      renderInFlight = true;
-      try {
-        renderFolderRowsForCurrentCollection();
-      } catch (_err) {
-        // Ignore rendering errors; Zotero will continue functioning.
-      } finally {
-        renderInFlight = false;
-        cancelScheduledFrame();
-        rerenderTimer = null;
-      }
-    });
+    rerenderTimer = null;
+    if (renderInFlight) {
+      scheduleRerender(50);
+      return;
+    }
+    renderInFlight = true;
+    try {
+      renderFolderRowsForCurrentCollection();
+    } catch (_err) {
+      // Ignore rendering errors; the health poll will retry without affecting Zotero.
+    } finally {
+      renderInFlight = false;
+    }
   }, delay) as unknown as number;
 }
 setRerenderTrigger(scheduleRerender);
@@ -130,14 +109,16 @@ export function setupCollectionChangeListener() {
   teardownCollectionChangeListener();
 
   const pane = getPane();
-  patchCollectionSelection(pane);
+  const hasTreeEvent = attachCollectionSelectionListener(pane);
 
-  const tree = findCollectionsTreeElement();
-  if (tree) {
+  const tree = hasTreeEvent ? null : findCollectionsTreeElement();
+  if (!hasTreeEvent && tree) {
     const handleSelect = () => {
       try {
         maybeScheduleRerenderForCollection(180);
-      } catch (_err) { /* ignored */ }
+      } catch (_err) {
+        /* ignored */
+      }
     };
     tree.addEventListener("select", handleSelect, true);
     tree.addEventListener("keyup", handleSelect, true);
@@ -152,11 +133,15 @@ export function setupCollectionChangeListener() {
   checkInterval = setInterval(() => {
     try {
       maybeScheduleRerenderForCollection(200);
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
 
     try {
       updateNavStrip();
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
   }, 500);
 }
 
@@ -165,14 +150,10 @@ export function teardownCollectionChangeListener() {
   if (collectionSelectCleanup) {
     try {
       collectionSelectCleanup();
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
     collectionSelectCleanup = null;
-  }
-  if (collectionSelectionRestore) {
-    try {
-      collectionSelectionRestore();
-    } catch (_err) { /* ignored */ }
-    collectionSelectionRestore = null;
   }
   if (checkInterval) {
     clearInterval(checkInterval);
@@ -189,7 +170,7 @@ function maybeScheduleRerenderForCollection(delay: number) {
   if (!pane) return;
   const currentID = getCurrentSelectionKey();
   const lastRendered = getLastRenderedCollectionID();
-  if (currentID !== lastRendered) {
+  if (currentID !== lastRendered || !isFolderRowsRenderCurrent()) {
     scheduleRerender(delay);
   }
 }
@@ -200,10 +181,9 @@ export function shutdownFolderRows() {
   teardownScrollTopCompensation();
   detachHeaderObservers();
   teardownWindowResizeListener();
-  if (rerenderTimer) {
+  if (rerenderTimer !== null) {
     clearTimeout(rerenderTimer);
     rerenderTimer = null;
   }
-  cancelScheduledFrame();
   renderInFlight = false;
 }

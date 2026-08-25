@@ -15,12 +15,162 @@ export function getPane(): any {
   return Zotero.getActiveZoteroPane();
 }
 
+export type CollectionSelectionContext = {
+  rows: Zotero.CollectionTreeRow[];
+  row: Zotero.CollectionTreeRow | null;
+  collection: any | null;
+  libraryID: number | null;
+  isSingle: boolean;
+  isLibraryRoot: boolean;
+};
+
+/**
+ * Reads the complete collection-tree selection. Zotero 10 removed the singular
+ * getters, so every caller must first decide what a multi-row selection means.
+ */
+export function getSelectedCollectionTreeRows(
+  pane: any = getPane(),
+): Zotero.CollectionTreeRow[] {
+  if (!pane) return [];
+
+  try {
+    const rows = pane.getCollectionTreeRows?.();
+    if (Array.isArray(rows)) return rows;
+  } catch (_err) {
+    // Fall through to the tree-level API.
+  }
+
+  const tree = pane.collectionsView as _ZoteroTypes.CollectionTree | undefined;
+  try {
+    const rows = (tree as any)?.getSelectedRows?.();
+    if (Array.isArray(rows)) return rows;
+  } catch (_err) {
+    // Fall through to the selection indexes.
+  }
+
+  try {
+    const indexes = Array.from(
+      (tree as any)?.selection?.selected ?? [],
+    ) as number[];
+    return indexes
+      .map((index) => (tree as any)?.getRow?.(index))
+      .filter((row): row is Zotero.CollectionTreeRow => !!row);
+  } catch (_err) {
+    return [];
+  }
+}
+
+/**
+ * Resolves the current collection context without invoking Zotero 10's removed
+ * singular APIs. Multi-selection intentionally returns no single collection.
+ */
+export function getCollectionSelectionContext(
+  pane: any = getPane(),
+): CollectionSelectionContext {
+  const rows = getSelectedCollectionTreeRows(pane);
+  const isSingle = rows.length === 1;
+  const row = isSingle ? rows[0] : null;
+
+  let collections: any[] = [];
+  try {
+    const selected = pane?.getSelectedCollections?.();
+    if (Array.isArray(selected)) collections = selected;
+  } catch (_err) {
+    // Try the tree API below.
+  }
+  if (!collections.length) {
+    try {
+      const selected = (
+        pane?.collectionsView as any
+      )?.getSelectedCollections?.();
+      if (Array.isArray(selected)) collections = selected;
+    } catch (_err) {
+      // Zotero 7 fallback is handled below.
+    }
+  }
+  if (
+    !collections.length &&
+    typeof pane?.getSelectedCollections !== "function"
+  ) {
+    try {
+      const selected = pane?.getSelectedCollection?.();
+      if (selected) collections = [selected];
+    } catch (_err) {
+      // No collection is selected.
+    }
+  }
+
+  const collection =
+    isSingle && row?.isCollection?.() ? (row as any).ref : null;
+  const selectedCollection =
+    collection ??
+    (isSingle && collections.length === 1 ? collections[0] : null);
+
+  let libraryIDs: number[] = [];
+  try {
+    const selected = pane?.getSelectedLibraryIDs?.();
+    if (Array.isArray(selected)) libraryIDs = selected;
+  } catch (_err) {
+    // Try the tree API below.
+  }
+  if (!libraryIDs.length) {
+    try {
+      const selected = (
+        pane?.collectionsView as any
+      )?.getSelectedLibraryIDs?.();
+      if (Array.isArray(selected)) libraryIDs = selected;
+    } catch (_err) {
+      // Zotero 7 fallback is handled below.
+    }
+  }
+  if (!libraryIDs.length && typeof pane?.getSelectedLibraryIDs !== "function") {
+    try {
+      const selected = pane?.getSelectedLibraryID?.();
+      if (typeof selected === "number") libraryIDs = [selected];
+    } catch (_err) {
+      // No library is selected.
+    }
+  }
+
+  const rowRef = (row as any)?.ref;
+  const rowLibraryID =
+    typeof rowRef?.libraryID === "number"
+      ? rowRef.libraryID
+      : typeof rowRef?.library?.libraryID === "number"
+        ? rowRef.library.libraryID
+        : null;
+  const libraryID =
+    isSingle && libraryIDs.length === 1
+      ? libraryIDs[0]
+      : isSingle
+        ? (selectedCollection?.libraryID ?? rowLibraryID)
+        : null;
+  const isLibraryRoot =
+    isSingle &&
+    !selectedCollection &&
+    !!row &&
+    (row.isLibrary?.(true) ||
+      row.isGroup?.() ||
+      (row as any).type === "library");
+
+  return {
+    rows,
+    row,
+    collection: selectedCollection,
+    libraryID: typeof libraryID === "number" ? libraryID : null,
+    isSingle,
+    isLibraryRoot,
+  };
+}
+
 /**
  * Injects a stylesheet containing the shared look-and-feel for our synthetic folder rows.
  * Only runs once per window (identified by the style element ID).
  */
 export function ensureGlobalStyles(doc: Document) {
-  const existing = doc.getElementById("zfe-folder-row-style") as HTMLStyleElement | null;
+  const existing = doc.getElementById(
+    "zfe-folder-row-style",
+  ) as HTMLStyleElement | null;
   const ensureFolderIconRule = (styleEl: HTMLStyleElement) => {
     if (styleEl.textContent?.includes('data-item-type="zfe-folder"')) return;
     styleEl.textContent = `${styleEl.textContent ?? ""}

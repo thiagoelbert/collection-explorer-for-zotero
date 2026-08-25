@@ -1,6 +1,6 @@
 # Collection Explorer for Zotero
 
-[![Zotero 7](https://img.shields.io/badge/Zotero-7.0%2B-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org) [![TypeScript](https://img.shields.io/badge/TypeScript-✓-blue?style=flat-square&logo=typescript)](https://www.typescriptlang.org/) [![Template](https://img.shields.io/badge/Built%20with-Zotero%20Plugin%20Template-blue?style=flat-square&logo=github)](https://github.com/windingwind/zotero-plugin-template)
+[![Zotero 7–10](https://img.shields.io/badge/Zotero-7.0%E2%80%9310.0-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org) [![TypeScript](https://img.shields.io/badge/TypeScript-✓-blue?style=flat-square&logo=typescript)](https://www.typescriptlang.org/) [![Template](https://img.shields.io/badge/Built%20with-Zotero%20Plugin%20Template-blue?style=flat-square&logo=github)](https://github.com/windingwind/zotero-plugin-template)
 
 **Collection Explorer for Zotero** turns Zotero’s Items pane into an Explorer-style navigator:  
 whenever you open a collection, its **subcollections appear as folder-like rows** at the top of the items list—just like folders at the top of a filesystem.
@@ -72,7 +72,7 @@ Select the `.xpi` and restart if prompted.
 
 ## Requirements
 
-- **Zotero**: 7.0.0 or newer (tested on 7.0.26)
+- **Zotero**: 7.0.0 through 10.0.x (tested on 7.0.26 and 10.0.1)
 - **Windows / macOS / Linux** (UI is platform-agnostic)
 
 ---

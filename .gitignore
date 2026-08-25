@@ -19,7 +19,6 @@ pacjkage-lock.json
 .vscode 
 
 # Temporary ignore
-test
 fullDOM.html
 tmpOldHooks.ts
 

@@ -1,5 +1,14 @@
-import { scheduleRerender, setupCollectionChangeListener, teardownCollectionChangeListener, shutdownFolderRows } from "./folderRows";
-import { configureNavigation, isNavStripEnabled, setNavStripEnabled } from "./navigation";
+import {
+  scheduleRerender,
+  setupCollectionChangeListener,
+  teardownCollectionChangeListener,
+  shutdownFolderRows,
+} from "./folderRows";
+import {
+  configureNavigation,
+  isNavStripEnabled,
+  setNavStripEnabled,
+} from "./navigation";
 import { getString, initLocale } from "./utils/locale";
 
 /**
@@ -27,7 +36,9 @@ class Hooks {
         const doc = Zotero.getMainWindow()?.document;
         const el = doc?.getElementById(toggleNavMenuId);
         if (el) el.setAttribute("label", getToggleNavLabel());
-      } catch (_err) { /* ignored */ }
+      } catch (_err) {
+        /* ignored */
+      }
     };
 
     ztoolkit.Menu.register("menuTools", {
@@ -39,25 +50,29 @@ class Hooks {
         refreshToggleNavLabel();
       },
     });
-    Zotero.Promise.delay(0).then(refreshToggleNavLabel).catch(() => { });
+    Zotero.Promise.delay(0)
+      .then(refreshToggleNavLabel)
+      .catch(() => {});
 
     await Zotero.Promise.delay(400);
     scheduleRerender(10);
     setupCollectionChangeListener();
+    addon.data.initialized = true;
   }
 
   /**
    * Ensures every injected listener/observer is released when the addon unloads.
    */
   static onShutdown(): void {
+    addon.data.initialized = false;
     ztoolkit.unregisterAll();
     shutdownFolderRows();
     teardownCollectionChangeListener();
   }
 
-  static onMainWindowLoad(): void { }
-  static onMainWindowUnload(): void { }
-  static async onDialogLaunch() { }
+  static onMainWindowLoad(): void {}
+  static onMainWindowUnload(): void {}
+  static async onDialogLaunch() {}
 }
 
 configureNavigation({ scheduleRerender });
