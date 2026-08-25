@@ -3,7 +3,7 @@
  * Handles navigation history, breadcrumb rendering, overflow menus, and
  * the wiring to move the actual Zotero collection selection around.
  */
-import { getDocument, getPane } from "./env";
+import { getCollectionSelectionContext, getDocument, getPane } from "./env";
 
 type CollectionTreeRowType = _ZoteroTypes.CollectionTreeRow.Type;
 
@@ -13,7 +13,7 @@ type NavigationDeps = {
 
 // Mutable dependency bag so the module stays mostly pure/testable.
 const deps: NavigationDeps = {
-  scheduleRerender: () => { },
+  scheduleRerender: () => {},
 };
 
 /**
@@ -89,7 +89,10 @@ type BreadcrumbScrollController = {
   resizeLocked: boolean;
 };
 // Track scroll controllers for each breadcrumb container so we can reuse timers.
-const breadcrumbScrollControllers = new WeakMap<HTMLElement, BreadcrumbScrollController>();
+const breadcrumbScrollControllers = new WeakMap<
+  HTMLElement,
+  BreadcrumbScrollController
+>();
 const breadcrumbControllerElements = new Set<HTMLElement>();
 // Used to temporarily pause expensive overflow calculations while resizing.
 let breadcrumbResizeLockActive = false;
@@ -115,13 +118,14 @@ export function setNavStripEnabled(value: boolean) {
 /** Selects the parent collection of the currently selected node. */
 export function navigateUp() {
   const pane = getPane();
-  const cur = pane?.getSelectedCollection();
+  const context = getCollectionSelectionContext(pane);
+  const cur = context.collection;
   if (cur?.parentID) {
     navigateToCollection(cur.parentID);
     deps.scheduleRerender(120);
     return;
   }
-  const targetLibID = cur?.libraryID ?? pane?.getSelectedLibraryID?.() ?? null;
+  const targetLibID = cur?.libraryID ?? context.libraryID;
   if (navigateToLibraryRoot(targetLibID ?? null)) {
     deps.scheduleRerender(120);
   }
@@ -147,28 +151,37 @@ function commitPath(raw: string) {
 function resolveCollectionByPath(input: string): any | null {
   const parts = input
     .split(/[\\/]/)
-    .map(s => s.trim())
+    .map((s) => s.trim())
     .filter(Boolean);
   if (!parts.length) return null;
 
   const pane = getPane();
-  const sel = pane?.getSelectedCollection();
-  const currentLibID = sel?.libraryID ?? Zotero.Libraries.userLibraryID;
+  const context = getCollectionSelectionContext(pane);
+  const currentLibID =
+    context.collection?.libraryID ??
+    context.libraryID ??
+    Zotero.Libraries.userLibraryID;
 
   let libID = currentLibID;
   const allLibs = Zotero.Libraries.getAll();
   const first = parts[0].toLowerCase();
-  const libHit = allLibs.find((l: any) => (l.name || "").toLowerCase() === first);
+  const libHit = allLibs.find(
+    (l: any) => (l.name || "").toLowerCase() === first,
+  );
   let idx = 0;
-  if (libHit) { libID = libHit.libraryID; idx = 1; }
+  if (libHit) {
+    libID = libHit.libraryID;
+    idx = 1;
+  }
 
   let parentID: number | null = null;
   let found: any = null;
   for (; idx < parts.length; idx++) {
     const name = parts[idx].toLowerCase();
-    const siblings = parentID == null
-      ? Zotero.Collections.getByLibrary(libID).filter((c: any) => !c.parentID)
-      : Zotero.Collections.getByParent(parentID);
+    const siblings =
+      parentID == null
+        ? Zotero.Collections.getByLibrary(libID).filter((c: any) => !c.parentID)
+        : Zotero.Collections.getByParent(parentID);
     found = siblings.find((c: any) => (c.name || "").toLowerCase() === name);
     if (!found) return null;
     parentID = found.id;
@@ -180,35 +193,22 @@ type ActiveLibraryMeta = { id: number | null; name: string };
 
 /** Returns the currently selected tree row when available. */
 function getSelectedTreeRow(): Zotero.CollectionTreeRow | null {
-  try {
-    const cached = Zotero.CollectionTreeCache?.lastTreeRow;
-    if (cached) return cached;
-  } catch (_err) {
-    // ignored
-  }
-  try {
-    const pane = getPane();
-    const tree = pane?.collectionsView as _ZoteroTypes.CollectionTree | undefined;
-    const selection = tree?.selection;
-    const index =
-      typeof selection?.currentIndex === "number" ? selection.currentIndex : -1;
-    if (!tree || index == null || index < 0) return null;
-    return getTreeRowAtIndex(tree, index);
-  } catch (_err) {
-    return null;
-  }
+  return getCollectionSelectionContext(getPane()).row;
 }
 
 /** Attempts to infer the row type using explicit metadata or helper predicates. */
-function getTreeRowType(row: Zotero.CollectionTreeRow | null): CollectionTreeRowType | null {
+function getTreeRowType(
+  row: Zotero.CollectionTreeRow | null,
+): CollectionTreeRowType | null {
   if (!row) return null;
   const direct = (row as any)?.type;
   if (direct && typeof direct === "string") {
     return direct as CollectionTreeRowType;
   }
   for (const [type, method] of ROW_TYPE_DETECTORS) {
-    const fn: ((this: Zotero.CollectionTreeRow) => unknown) | undefined =
-      (row as any)?.[method];
+    const fn: ((this: Zotero.CollectionTreeRow) => unknown) | undefined = (
+      row as any
+    )?.[method];
     if (typeof fn === "function") {
       try {
         if (fn.call(row)) return type;
@@ -226,8 +226,10 @@ function getRowLibraryID(row: Zotero.CollectionTreeRow | null): number | null {
   try {
     const ref: any = (row as any).ref;
     if (typeof ref?.libraryID === "number") return ref.libraryID;
-    if (typeof ref?.library?.libraryID === "number") return ref.library.libraryID;
-    if (typeof (row as any).libraryID === "number") return (row as any).libraryID;
+    if (typeof ref?.library?.libraryID === "number")
+      return ref.library.libraryID;
+    if (typeof (row as any).libraryID === "number")
+      return (row as any).libraryID;
   } catch (_err) {
     return null;
   }
@@ -240,10 +242,11 @@ function getActiveLibraryMeta(
   row: Zotero.CollectionTreeRow | null,
 ): ActiveLibraryMeta {
   const pane = getPane();
+  const context = getCollectionSelectionContext(pane);
   const inferredID =
     selected?.libraryID ??
     getRowLibraryID(row) ??
-    pane?.getSelectedLibraryID?.() ??
+    context.libraryID ??
     Zotero.Libraries?.userLibraryID ??
     null;
   const lib = inferredID != null ? Zotero.Libraries.get(inferredID) : null;
@@ -288,7 +291,10 @@ function getTreeRowAtIndex(
 }
 
 /** Builds the breadcrumb segments for the currently selected collection. */
-function getPathSegments(selected: any, treeRowOverride?: Zotero.CollectionTreeRow | null): PathSeg[] {
+function getPathSegments(
+  selected: any,
+  treeRowOverride?: Zotero.CollectionTreeRow | null,
+): PathSeg[] {
   const segs: PathSeg[] = [];
   const treeRow = treeRowOverride ?? getSelectedTreeRow();
   const libraryMeta = getActiveLibraryMeta(selected, treeRow);
@@ -303,7 +309,8 @@ function getPathSegments(selected: any, treeRowOverride?: Zotero.CollectionTreeR
       const rowLabel = getRowDisplayName(treeRow);
       if (rowLabel) {
         const maybeCollectionID =
-          treeRow.isCollection?.() && typeof (treeRow as any)?.ref?.id === "number"
+          treeRow.isCollection?.() &&
+          typeof (treeRow as any)?.ref?.id === "number"
             ? Number((treeRow as any).ref.id)
             : null;
         segs.push({
@@ -318,21 +325,27 @@ function getPathSegments(selected: any, treeRowOverride?: Zotero.CollectionTreeR
   }
   const chain: any[] = [];
   let cur = selected;
-  while (cur) { chain.unshift(cur); if (!cur.parentID) break; cur = Zotero.Collections.get(cur.parentID); }
-  chain.forEach(col => segs.push({
-    label: col.name,
-    collectionID: col.id,
-    libraryID: libraryMeta.id,
-    rowType: "collection",
-  }));
+  while (cur) {
+    chain.unshift(cur);
+    if (!cur.parentID) break;
+    cur = Zotero.Collections.get(cur.parentID);
+  }
+  chain.forEach((col) =>
+    segs.push({
+      label: col.name,
+      collectionID: col.id,
+      libraryID: libraryMeta.id,
+      rowType: "collection",
+    }),
+  );
   return segs;
 }
 
 /** Returns a printable string representation of the current breadcrumb path. */
 export function getCurrentPathString(): string {
-  const sel = getPane()?.getSelectedCollection();
+  const sel = getCollectionSelectionContext(getPane()).collection;
   if (!sel) return "Library";
-  const segs = getPathSegments(sel).map(s => s.label);
+  const segs = getPathSegments(sel).map((s) => s.label);
   return segs.join("\\");
 }
 
@@ -436,10 +449,7 @@ function ensureNavStripCSS(doc: Document) {
  */
 export function pushToHistory(id: number | null) {
   if (id == null) return;
-  if (
-    pendingHistoryNavigations.length &&
-    pendingHistoryNavigations[0] === id
-  ) {
+  if (pendingHistoryNavigations.length && pendingHistoryNavigations[0] === id) {
     pendingHistoryNavigations.shift();
     updateNavButtonsEnabled();
     return;
@@ -516,8 +526,18 @@ export function mountNavStrip(doc: Document) {
   buttonsWrap.style.alignItems = "center";
   buttonsWrap.style.gap = "4px";
 
-  const backBtn = createNavButton(doc, "zfe-nav-back", "Back (Alt+Left)", "\u2190");
-  const fwdBtn = createNavButton(doc, "zfe-nav-forward", "Forward (Alt+Right)", "\u2192");
+  const backBtn = createNavButton(
+    doc,
+    "zfe-nav-back",
+    "Back (Alt+Left)",
+    "\u2190",
+  );
+  const fwdBtn = createNavButton(
+    doc,
+    "zfe-nav-forward",
+    "Forward (Alt+Right)",
+    "\u2192",
+  );
   const upBtn = createNavButton(doc, "zfe-nav-up", "Up (Alt+Up)", "\u2191");
   buttonsWrap.append(backBtn, fwdBtn, upBtn);
 
@@ -634,10 +654,12 @@ export function mountNavStrip(doc: Document) {
     doc.removeEventListener("keydown", keydownHandler);
   });
   navStripCleanup = () => {
-    cleanupTasks.splice(0).forEach(fn => {
+    cleanupTasks.splice(0).forEach((fn) => {
       try {
         fn();
-      } catch (_err) { /* ignored */ }
+      } catch (_err) {
+        /* ignored */
+      }
     });
     navStripCleanup = null;
   };
@@ -670,7 +692,12 @@ export function mountNavStrip(doc: Document) {
 }
 
 /** Small helper to standardize nav buttons (back/forward/up). */
-function createNavButton(doc: Document, id: string, title: string, glyph: string) {
+function createNavButton(
+  doc: Document,
+  id: string,
+  title: string,
+  glyph: string,
+) {
   const btn = doc.createElement("button");
   btn.id = id;
   btn.textContent = glyph;
@@ -694,19 +721,29 @@ export function updateNavStrip(selected?: any) {
     mountNavStrip(doc);
     return updateNavStrip(selected);
   }
-  const crumbs = doc.getElementById("zfe-nav-breadcrumbs") as HTMLElement | null;
+  const crumbs = doc.getElementById(
+    "zfe-nav-breadcrumbs",
+  ) as HTMLElement | null;
   if (!crumbs) return;
   closeBreadcrumbOverflowMenu();
   crumbs.textContent = "";
-  const treeRow = getSelectedTreeRow();
+  const selectionContext = getCollectionSelectionContext(getPane());
+  if (!selectionContext.isSingle) {
+    strip.style.display = "none";
+    updateNavButtonsEnabled();
+    return;
+  }
+  const treeRow = selectionContext.row;
   const rowType = getTreeRowType(treeRow);
-  const suppressNav = !!(rowType && NAV_STRIP_SUPPRESSED_ROW_TYPES.has(rowType));
+  const suppressNav = !!(
+    rowType && NAV_STRIP_SUPPRESSED_ROW_TYPES.has(rowType)
+  );
   strip.style.display = suppressNav ? "none" : "flex";
   if (suppressNav) {
     updateNavButtonsEnabled();
     return;
   }
-  const sel = selected ?? getPane()?.getSelectedCollection();
+  const sel = selected ?? selectionContext.collection;
   const segs = getPathSegments(sel, treeRow);
   const crumbNodes: BreadcrumbNode[] = [];
   segs.forEach((seg, idx) => {
@@ -810,16 +847,25 @@ function attachBreadcrumbDragHandlers(crumb: HTMLElement, seg: PathSeg) {
     ev.preventDefault();
     ev.stopPropagation();
     crumb.classList.remove(BREADCRUMB_DROP_CLASS);
-    const collectionID = getDraggedCollectionID(ev);
-    if (collectionID != null && collectionID !== targetCollectionID && !isAncestorCollection(collectionID, targetCollectionID)) {
-      await moveCollectionToParent(collectionID, targetCollectionID);
-      return;
-    }
+    try {
+      const collectionID = getDraggedCollectionID(ev);
+      if (
+        collectionID != null &&
+        collectionID !== targetCollectionID &&
+        !isAncestorCollection(collectionID, targetCollectionID)
+      ) {
+        await moveCollectionToParent(collectionID, targetCollectionID);
+        return;
+      }
 
-    const itemIDs = getDraggedItemIDs(ev);
-    if (!itemIDs.length) return;
-    const sourceID = getPane()?.getSelectedCollection?.()?.id ?? null;
-    await moveItemsToCollection(itemIDs, targetCollectionID, sourceID);
+      const itemIDs = getDraggedItemIDs(ev);
+      if (!itemIDs.length) return;
+      const sourceID =
+        getCollectionSelectionContext(getPane()).collection?.id ?? null;
+      await moveItemsToCollection(itemIDs, targetCollectionID, sourceID);
+    } catch (err) {
+      Zotero.logError(err as Error);
+    }
   };
 
   crumb.addEventListener("dragenter", handleEnter);
@@ -831,7 +877,10 @@ function attachBreadcrumbDragHandlers(crumb: HTMLElement, seg: PathSeg) {
 function canAcceptBreadcrumbDrop(event: DragEvent | null): boolean {
   if (!event) return false;
   const dt = event.dataTransfer;
-  if (dt?.types && Array.from(dt.types).some(t => `${t}`.toLowerCase().includes("zotero"))) {
+  if (
+    dt?.types &&
+    Array.from(dt.types).some((t) => `${t}`.toLowerCase().includes("zotero"))
+  ) {
     return true;
   }
   if (getDraggedItemIDs(event).length > 0) return true;
@@ -848,7 +897,9 @@ function setDropEffectMove(ev: DragEvent) {
 }
 
 function getDraggedItemIDs(event?: DragEvent | null): number[] {
-  const fromTransfer = extractItemIDsFromDataTransfer(event?.dataTransfer ?? null);
+  const fromTransfer = extractItemIDsFromDataTransfer(
+    event?.dataTransfer ?? null,
+  );
   if (fromTransfer.length) return fromTransfer;
   return getSelectedItemIDs();
 }
@@ -926,15 +977,21 @@ function getSelectedItemIDs(): number[] {
     if (Array.isArray(idsFromPane)) {
       return normalizeItemIDs(idsFromPane);
     }
-  } catch (_err) { /* ignored */ }
+  } catch (_err) {
+    /* ignored */
+  }
 
   try {
     const items = pane.getSelectedItems?.();
     if (Array.isArray(items)) {
-      const ids = items.map((item: any) => (typeof item === "number" ? item : item?.id));
+      const ids = items.map((item: any) =>
+        typeof item === "number" ? item : item?.id,
+      );
       return normalizeItemIDs(ids);
     }
-  } catch (_err) { /* ignored */ }
+  } catch (_err) {
+    /* ignored */
+  }
 
   try {
     const itemsView = pane.itemsView;
@@ -942,7 +999,9 @@ function getSelectedItemIDs(): number[] {
     if (Array.isArray(idsFromView)) {
       return normalizeItemIDs(idsFromView);
     }
-  } catch (_err) { /* ignored */ }
+  } catch (_err) {
+    /* ignored */
+  }
 
   return [];
 }
@@ -972,7 +1031,10 @@ function getDraggedCollectionID(event?: DragEvent | null): number | null {
   return null;
 }
 
-function parseSingleIDFromDT(dt: DataTransfer | null | undefined, type: string): number | null {
+function parseSingleIDFromDT(
+  dt: DataTransfer | null | undefined,
+  type: string,
+): number | null {
   if (!dt) return null;
   try {
     const raw = dt.getData(type);
@@ -984,7 +1046,10 @@ function parseSingleIDFromDT(dt: DataTransfer | null | undefined, type: string):
   }
 }
 
-function safeReadDT(dt: DataTransfer | null | undefined, type: string): string | null {
+function safeReadDT(
+  dt: DataTransfer | null | undefined,
+  type: string,
+): string | null {
   if (!dt) return null;
   try {
     const raw = dt.getData(type);
@@ -1005,10 +1070,15 @@ async function moveItemsToCollection(
   const targetCollection = Zotero.Collections.get(targetCollectionID);
   if (!targetCollection) return;
 
-  const liveSelectedID = getPane()?.getSelectedCollection?.()?.id ?? null;
+  const liveSelectedID =
+    getCollectionSelectionContext(getPane()).collection?.id ?? null;
   const sourceID =
-    (liveSelectedID && liveSelectedID !== targetCollectionID ? liveSelectedID : null) ??
-    (sourceCollectionID && sourceCollectionID !== targetCollectionID ? sourceCollectionID : null);
+    (liveSelectedID && liveSelectedID !== targetCollectionID
+      ? liveSelectedID
+      : null) ??
+    (sourceCollectionID && sourceCollectionID !== targetCollectionID
+      ? sourceCollectionID
+      : null);
 
   const runAdd = async () => {
     const collectionsAPI = Zotero.Collections as any;
@@ -1030,6 +1100,12 @@ async function moveItemsToCollection(
     await Zotero.DB.executeTransaction(async () => {
       await runAdd();
       await runRemove();
+      (Zotero as any).UndoHistory?.stageAction?.(
+        sourceID
+          ? "undo-action-move-to-collection"
+          : "undo-action-add-to-collection",
+        { count: ids.length },
+      );
     });
   } else {
     await runAdd();
@@ -1038,10 +1114,15 @@ async function moveItemsToCollection(
 
   try {
     deps.scheduleRerender(140);
-  } catch (_err) { /* ignored */ }
+  } catch (_err) {
+    /* ignored */
+  }
 }
 
-async function moveCollectionToParent(collectionID: number, newParentID: number) {
+async function moveCollectionToParent(
+  collectionID: number,
+  newParentID: number,
+) {
   if (collectionID === newParentID) return;
   const collection = Zotero.Collections.get(collectionID);
   if (!collection) return;
@@ -1051,100 +1132,18 @@ async function moveCollectionToParent(collectionID: number, newParentID: number)
   const currentParent = collection.parentID ?? null;
   if (currentParent === newParentID) return;
 
-  try {
-    const win = Zotero.getMainWindow?.();
-    const mover =
-      (win as any)?.ZoteroPane?.moveCollection ||
-      (globalThis as any)?.ZoteroPane_Local?.moveCollection ||
-      (getPane() as any)?.moveCollection ||
-      null;
-    if (typeof mover === "function") {
-      await Promise.resolve(
-        mover.call(
-          (win as any)?.ZoteroPane ?? (globalThis as any)?.ZoteroPane_Local ?? getPane(),
-          collectionID,
-          newParentID,
-        ),
-      );
-      refreshCollectionsTree(collectionID);
-      deps.scheduleRerender(200);
-      return;
-    }
-  } catch (err) {
-    /* ignored */
-  }
+  const parent = Zotero.Collections.get(newParentID);
+  if (!parent || parent.libraryID !== collection.libraryID) return;
 
-  const applyParent = async () => {
-    try {
-      collection.parentID = newParentID;
-      if (typeof (collection as any).setField === "function") {
-        (collection as any).setField("parentID", newParentID);
-      }
-      const parent = Zotero.Collections.get(newParentID);
-      if (parent?.key && typeof (collection as any).setField === "function") {
-        (collection as any).setField("parentKey", parent.key);
-      } else if (parent?.key) {
-        (collection as any).parentKey = parent.key;
-      } else if ((collection as any).setField) {
-        (collection as any).setField("parentKey", null);
-      }
-      updateCollectionParentCaches(collectionID, currentParent, newParentID);
-      if (typeof collection.saveTx === "function") {
-        await collection.saveTx({ skipEditCheck: true } as any);
-      } else if (typeof collection.save === "function") {
-        await collection.save({ skipEditCheck: true } as any);
-      }
-    } catch (err) {
-      /* ignored */
-    }
-  };
-
-  await applyParent();
+  collection.parentID = newParentID;
+  await collection.saveTx({ undoAction: "undo-action-move-collection" } as any);
 
   try {
-    refreshCollectionsTree(collectionID);
     deps.scheduleRerender(200);
     scrollItemsBodyToTopSoon();
-  } catch (_err) { /* ignored */ }
-}
-
-function updateCollectionParentCaches(
-  collectionID: number,
-  oldParentID: number | null,
-  newParentID: number | null,
-) {
-  try {
-    if (oldParentID != null) {
-      const oldParent = Zotero.Collections.get(oldParentID);
-      if (oldParent?._childCollections instanceof Set) {
-        oldParent._childCollections.delete(collectionID);
-      }
-    }
-    if (newParentID != null) {
-      const newParent = Zotero.Collections.get(newParentID);
-      if (newParent?._childCollections instanceof Set) {
-        newParent._childCollections.add(collectionID);
-      }
-    }
-  } catch (_err) { /* ignored */ }
-}
-
-function refreshCollectionsTree(movedCollectionID: number) {
-  const pane = getPane();
-  const cv: any = pane?.collectionsView;
-  try {
-    const win = Zotero.getMainWindow?.();
-    const tree = (win as any)?.document?.getElementById?.("zotero-collections-tree");
-    if (cv?.tree && typeof cv.tree.invalidate === "function") {
-      cv.tree.invalidate();
-    } else if (cv?._treebox && typeof cv._treebox.invalidate === "function") {
-      cv._treebox.invalidate();
-    } else if (cv && typeof cv.invalidate === "function") {
-      cv.invalidate();
-    } else if (tree && typeof (tree as any).invalidate === "function") {
-      (tree as any).invalidate();
-    }
-  } catch (_err) { /* ignored */ }
+  } catch (_err) {
+    /* ignored */
+  }
 }
 
 function scrollItemsBodyToTopSoon() {
@@ -1154,17 +1153,24 @@ function scrollItemsBodyToTopSoon() {
     setTimeout(() => {
       try {
         const body =
-          root.querySelector<HTMLElement>('[data-zfe-items-body]') ||
+          root.querySelector<HTMLElement>("[data-zfe-items-body]") ||
           root.querySelector<HTMLElement>('[role="rowgroup"].body') ||
-          root.querySelector<HTMLElement>('.virtualized-table-body') ||
+          root.querySelector<HTMLElement>(".virtualized-table-body") ||
           root.querySelector<HTMLElement>('[role="rowgroup"]');
         if (body) body.scrollTop = 0;
-      } catch (_err) { /* ignored */ }
+      } catch (_err) {
+        /* ignored */
+      }
     }, 120);
-  } catch (_err) { /* ignored */ }
+  } catch (_err) {
+    /* ignored */
+  }
 }
 
-function isAncestorCollection(ancestorID: number, candidateChildID: number): boolean {
+function isAncestorCollection(
+  ancestorID: number,
+  candidateChildID: number,
+): boolean {
   if (ancestorID === candidateChildID) return true;
   let cursor = Zotero.Collections.get(candidateChildID);
   const safety = new Set<number>();
@@ -1177,32 +1183,25 @@ function isAncestorCollection(ancestorID: number, candidateChildID: number): boo
   return false;
 }
 
-async function removeItemsFromCollection(ids: number[], sourceCollectionID: number) {
+async function removeItemsFromCollection(
+  ids: number[],
+  sourceCollectionID: number,
+) {
   const sourceCollection = Zotero.Collections.get(sourceCollectionID);
-  if (sourceCollection && typeof sourceCollection.removeItems === "function") {
-    await Promise.resolve(sourceCollection.removeItems(ids));
-  }
-
-  const collectionsAPI = Zotero.Collections as any;
-  if (collectionsAPI && typeof collectionsAPI.removeItems === "function") {
-    await Promise.resolve(collectionsAPI.removeItems(sourceCollectionID, ids));
-  }
-
-  for (const id of ids) {
-    try {
-      const item = Zotero.Items?.get?.(id);
-      if (item && typeof item.removeFromCollection === "function") {
-        item.removeFromCollection(sourceCollectionID);
-      }
-    } catch (_err) { /* ignored */ }
-  }
+  if (!sourceCollection || typeof sourceCollection.removeItems !== "function")
+    return;
+  await Promise.resolve(sourceCollection.removeItems(ids));
 }
 
 /** Enables/disables back/forward buttons depending on available history. */
 function updateNavButtonsEnabled() {
   const doc = getDocument();
-  const backBtn = doc.getElementById("zfe-nav-back") as HTMLButtonElement | null;
-  const fwdBtn = doc.getElementById("zfe-nav-forward") as HTMLButtonElement | null;
+  const backBtn = doc.getElementById(
+    "zfe-nav-back",
+  ) as HTMLButtonElement | null;
+  const fwdBtn = doc.getElementById(
+    "zfe-nav-forward",
+  ) as HTMLButtonElement | null;
   if (backBtn) backBtn.disabled = !canGo(-1);
   if (fwdBtn) fwdBtn.disabled = !canGo(1);
 }
@@ -1218,20 +1217,34 @@ export function navigateToCollection(collectionID: number) {
   }
   try {
     const cv = pane.collectionsView;
+    if (typeof cv.selectCollection === "function") {
+      void Promise.resolve(cv.selectCollection(collectionID))
+        .then((selected) => {
+          if (selected !== false) deps.scheduleRerender(80);
+        })
+        .catch(() => {
+          // Leave Zotero's current selection unchanged when the target is unavailable.
+        });
+      return;
+    }
+
+    // Zotero 7 fallback for builds without CollectionTree#selectCollection.
     expandParentCollections(collectionID);
 
     setTimeout(() => {
       let targetRowIndex = -1;
       for (let i = 0; i < cv._rows.length; i++) {
         const row = cv._rows[i];
-        if (row.ref?.id === collectionID) { targetRowIndex = i; break; }
+        if (row.ref?.id === collectionID) {
+          targetRowIndex = i;
+          break;
+        }
       }
       if (targetRowIndex === -1) return;
 
       if (!selectCollectionsTreeRowByIndex(cv, targetRowIndex)) return;
       deps.scheduleRerender(120);
     }, 200);
-
   } catch (_err) {
     // Ignore navigation errors; Zotero will continue functioning.
   }
@@ -1243,13 +1256,15 @@ function navigateToLibraryRoot(libraryID?: number | null): boolean {
   const tree = pane?.collectionsView as _ZoteroTypes.CollectionTree | undefined;
   const effectiveID =
     libraryID ??
-    pane?.getSelectedLibraryID?.() ??
+    getCollectionSelectionContext(pane).libraryID ??
     Zotero.Libraries?.userLibraryID ??
     null;
   if (!tree || effectiveID == null) return false;
   try {
     if (typeof tree.selectLibrary === "function") {
-      tree.selectLibrary(effectiveID);
+      void Promise.resolve(tree.selectLibrary(effectiveID)).catch(() => {
+        // The manual fallback below is unavailable after this asynchronous call.
+      });
       return true;
     }
   } catch (_err) {
@@ -1257,7 +1272,7 @@ function navigateToLibraryRoot(libraryID?: number | null): boolean {
   }
   return selectTreeRowByPredicate(
     tree,
-    row => row.isLibrary?.() && getRowLibraryID(row) === effectiveID,
+    (row) => row.isLibrary?.() && getRowLibraryID(row) === effectiveID,
   );
 }
 
@@ -1272,9 +1287,10 @@ function navigateToTreeRowType(
   const pane = getPane();
   const tree = pane?.collectionsView as _ZoteroTypes.CollectionTree | undefined;
   if (!tree) return false;
-  const targetLibID = libraryID ?? pane?.getSelectedLibraryID?.() ?? null;
+  const targetLibID =
+    libraryID ?? getCollectionSelectionContext(pane).libraryID;
   ensureLibraryRowExpanded(tree, targetLibID);
-  return selectTreeRowByPredicate(tree, row => {
+  return selectTreeRowByPredicate(tree, (row) => {
     if ((row as any)?.type !== rowType) return false;
     const rowLibID = getRowLibraryID(row);
     if (targetLibID != null && rowLibID != null && rowLibID !== targetLibID) {
@@ -1300,7 +1316,7 @@ function ensureLibraryRowExpanded(
   }
   const index = findTreeRowIndex(
     tree,
-    row => row.isLibrary?.() && getRowLibraryID(row) === libraryID,
+    (row) => row.isLibrary?.() && getRowLibraryID(row) === libraryID,
   );
   if (index === -1) return;
   try {
@@ -1318,7 +1334,6 @@ function selectCollectionsTreeRowByIndex(tree: any, index: number): boolean {
   try {
     if (tree.selection) {
       tree.selection.select(index);
-      if (tree.tree?.invalidate) tree.tree.invalidate();
       return true;
     }
     if (typeof tree._selectRow === "function") {
@@ -1351,7 +1366,8 @@ function findTreeRowIndex(
   predicate: (row: Zotero.CollectionTreeRow, index: number) => boolean,
 ): number {
   if (!tree) return -1;
-  const explicitCount = typeof tree.rowCount === "number" ? tree.rowCount : null;
+  const explicitCount =
+    typeof tree.rowCount === "number" ? tree.rowCount : null;
   const rows: any[] | undefined = (tree as any)?._rows;
   const total =
     explicitCount != null
@@ -1397,7 +1413,8 @@ function expandParentCollections(collectionID: number) {
       for (let i = 0; i < cv._rows.length; i++) {
         const row = cv._rows[i];
         if (row.ref?.id === parentID) {
-          if (cv.isContainer(i) && !cv.isContainerOpen(i)) cv.toggleOpenState(i, true);
+          if (cv.isContainer(i) && !cv.isContainerOpen(i))
+            cv.toggleOpenState(i, true);
           break;
         }
       }
@@ -1445,8 +1462,12 @@ function setupNavStripWidthTracking(doc: Document, strip: HTMLElement) {
       }
     };
     maybeObserve(doc.getElementById("zotero-items-pane") as HTMLElement | null);
-    maybeObserve(doc.getElementById("zotero-items-pane-container") as HTMLElement | null);
-    maybeObserve(doc.getElementById("zotero-layout-switcher") as HTMLElement | null);
+    maybeObserve(
+      doc.getElementById("zotero-items-pane-container") as HTMLElement | null,
+    );
+    maybeObserve(
+      doc.getElementById("zotero-layout-switcher") as HTMLElement | null,
+    );
     if (observed.size) {
       cleanupFns.push(() => observer.disconnect());
     }
@@ -1466,27 +1487,32 @@ function setupNavStripWidthTracking(doc: Document, strip: HTMLElement) {
         endBreadcrumbResizeHold();
       }
     };
-    ["mouseup", "pointerup", "touchend"].forEach(type => {
+    ["mouseup", "pointerup", "touchend"].forEach((type) => {
       win.addEventListener(type, releaseResizeHold, true);
-      cleanupFns.push(() => win.removeEventListener(type, releaseResizeHold, true));
+      cleanupFns.push(() =>
+        win.removeEventListener(type, releaseResizeHold, true),
+      );
     });
   }
 
   if (!cleanupFns.length) {
-    return () => { };
+    return () => {};
   }
   return () => {
-    cleanupFns.splice(0).forEach(fn => {
+    cleanupFns.splice(0).forEach((fn) => {
       try {
         fn();
-      } catch (_err) { /* ignored */ }
+      } catch (_err) {
+        /* ignored */
+      }
     });
   };
 }
 
 /** Applies the current container width to the nav strip element. */
 function updateNavStripWidth(doc: Document, strip?: HTMLElement | null) {
-  const nav = strip ?? (doc.getElementById("zfe-nav-strip") as HTMLElement | null);
+  const nav =
+    strip ?? (doc.getElementById("zfe-nav-strip") as HTMLElement | null);
   if (!nav) return;
   const hostRect = getNavHostRect(doc);
   if (hostRect && hostRect.width > 0) {
@@ -1500,12 +1526,16 @@ function updateNavStripWidth(doc: Document, strip?: HTMLElement | null) {
 
 /** Finds the bounding rect of the Zotero items pane (or best available fallback). */
 function getNavHostRect(doc: Document): DOMRect | null {
-  const itemsPane = doc.getElementById("zotero-items-pane") as HTMLElement | null;
+  const itemsPane = doc.getElementById(
+    "zotero-items-pane",
+  ) as HTMLElement | null;
   if (itemsPane) {
     const rect = itemsPane.getBoundingClientRect();
     if (rect.width) return rect;
   }
-  const fallback = doc.getElementById("zotero-items-pane-container") as HTMLElement | null;
+  const fallback = doc.getElementById(
+    "zotero-items-pane-container",
+  ) as HTMLElement | null;
   return fallback?.getBoundingClientRect() ?? null;
 }
 
@@ -1514,14 +1544,16 @@ function getNavHostRect(doc: Document): DOMRect | null {
  * Called on resize, theme changes, and when the crumb list is rebuilt.
  */
 function refreshBreadcrumbOverflow(doc: Document) {
-  const crumbs = doc.getElementById("zfe-nav-breadcrumbs") as HTMLElement | null;
+  const crumbs = doc.getElementById(
+    "zfe-nav-breadcrumbs",
+  ) as HTMLElement | null;
   if (!crumbs || crumbs.style.display === "none" || !crumbs.isConnected) return;
   closeBreadcrumbOverflowMenu();
   removeBreadcrumbEllipsis(crumbs);
   resetBreadcrumbScroll(crumbs);
   const nodes = collectBreadcrumbNodesFromDOM(doc, crumbs);
   if (!nodes.length) return;
-  nodes.forEach(node => {
+  nodes.forEach((node) => {
     node.crumb.style.display = "";
     if (node.separator) node.separator.style.display = "";
     clearBreadcrumbTailClamp(node);
@@ -1531,7 +1563,9 @@ function refreshBreadcrumbOverflow(doc: Document) {
 
 /** Removes the previously inserted ellipsis node before re-measuring overflow. */
 function removeBreadcrumbEllipsis(crumbsEl: HTMLElement) {
-  const toRemove = crumbsEl.querySelectorAll(".zfe-crumb-ellipsis, .zfe-crumb-ellipsis-sep");
+  const toRemove = crumbsEl.querySelectorAll(
+    ".zfe-crumb-ellipsis, .zfe-crumb-ellipsis-sep",
+  );
   toRemove.forEach((el: Element) => {
     if (el.parentElement === crumbsEl) {
       el.remove();
@@ -1540,7 +1574,10 @@ function removeBreadcrumbEllipsis(crumbsEl: HTMLElement) {
 }
 
 /** Re-hydrates breadcrumb metadata by reading attributes from the DOM. */
-function collectBreadcrumbNodesFromDOM(doc: Document, crumbsEl: HTMLElement): BreadcrumbNode[] {
+function collectBreadcrumbNodesFromDOM(
+  doc: Document,
+  crumbsEl: HTMLElement,
+): BreadcrumbNode[] {
   const nodes: BreadcrumbNode[] = [];
   let child = crumbsEl.firstElementChild;
   while (child) {
@@ -1551,15 +1588,22 @@ function collectBreadcrumbNodesFromDOM(doc: Document, crumbsEl: HTMLElement): Br
       const crumb = child as HTMLSpanElement;
       const prev = crumb.previousElementSibling;
       const separator =
-        prev && prev.classList.contains("zfe-crumb-sep") ? (prev as HTMLSpanElement) : null;
-      const label = crumb.getAttribute("data-zfe-label") || crumb.textContent || "";
+        prev && prev.classList.contains("zfe-crumb-sep")
+          ? (prev as HTMLSpanElement)
+          : null;
+      const label =
+        crumb.getAttribute("data-zfe-label") || crumb.textContent || "";
       const collectionAttr = crumb.getAttribute("data-zfe-collection-id");
       const libraryAttr = crumb.getAttribute("data-zfe-library-id");
       const rowTypeAttr = crumb.getAttribute("data-zfe-row-type");
       const seg: PathSeg = {
         label,
-        collectionID: collectionAttr && collectionAttr.length ? Number(collectionAttr) : null,
-        libraryID: libraryAttr && libraryAttr.length ? Number(libraryAttr) : null,
+        collectionID:
+          collectionAttr && collectionAttr.length
+            ? Number(collectionAttr)
+            : null,
+        libraryID:
+          libraryAttr && libraryAttr.length ? Number(libraryAttr) : null,
         rowType:
           rowTypeAttr && rowTypeAttr.length
             ? (rowTypeAttr as CollectionTreeRowType)
@@ -1582,7 +1626,10 @@ function clearBreadcrumbTailClamp(node: BreadcrumbNode) {
 /**
  * Applies ellipsis/truncation to the deepest breadcrumb node so the tail is always visible.
  */
-function clampBreadcrumbTail(node: BreadcrumbNode | undefined, crumbsEl: HTMLElement): boolean {
+function clampBreadcrumbTail(
+  node: BreadcrumbNode | undefined,
+  crumbsEl: HTMLElement,
+): boolean {
   if (!node) return false;
   const crumb = node.crumb;
   const available = getTailAvailableWidth(crumbsEl, crumb);
@@ -1612,7 +1659,7 @@ function getTailAvailableWidth(crumbsEl: HTMLElement, tail: HTMLElement) {
   const win = doc?.defaultView;
   let occupied = 0;
   const children = Array.from(crumbsEl.children) as HTMLElement[];
-  children.forEach(child => {
+  children.forEach((child) => {
     if (child === tail) return;
     const display = win?.getComputedStyle?.(child)?.display ?? "";
     if (display === "none") return;
@@ -1661,7 +1708,8 @@ function updateBreadcrumbScrollAlignment(
   if (controller.resizeLocked && !immediate) {
     return;
   }
-  const win = crumbsEl.ownerDocument?.defaultView ?? controller.timerOwner ?? null;
+  const win =
+    crumbsEl.ownerDocument?.defaultView ?? controller.timerOwner ?? null;
   cancelBreadcrumbScrollTimer(controller);
   const apply = () => {
     applyBreadcrumbScrollState(crumbsEl, controller.target);
@@ -1683,7 +1731,10 @@ function updateBreadcrumbScrollAlignment(
 }
 
 /** Applies the requested scroll alignment immediately. */
-function applyBreadcrumbScrollState(el: HTMLElement, target: BreadcrumbScrollTarget) {
+function applyBreadcrumbScrollState(
+  el: HTMLElement,
+  target: BreadcrumbScrollTarget,
+) {
   if (target === "end") {
     scrollBreadcrumbsToEnd(el);
   } else {
@@ -1692,7 +1743,9 @@ function applyBreadcrumbScrollState(el: HTMLElement, target: BreadcrumbScrollTar
 }
 
 /** Lazily creates (and memoizes) controller state for a breadcrumb element. */
-function ensureBreadcrumbScrollController(crumbsEl: HTMLElement): BreadcrumbScrollController {
+function ensureBreadcrumbScrollController(
+  crumbsEl: HTMLElement,
+): BreadcrumbScrollController {
   let controller = breadcrumbScrollControllers.get(crumbsEl);
   if (!controller) {
     controller = {
@@ -1713,7 +1766,9 @@ function cancelBreadcrumbScrollTimer(controller: BreadcrumbScrollController) {
   if (controller.timer != null && controller.timerOwner) {
     try {
       controller.timerOwner.clearTimeout(controller.timer);
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
   }
   controller.timer = null;
   controller.timerOwner = null;
@@ -1721,9 +1776,12 @@ function cancelBreadcrumbScrollTimer(controller: BreadcrumbScrollController) {
 
 /** Helper to iterate over every live breadcrumb controller entry. */
 function forEachBreadcrumbController(
-  callback: (crumbsEl: HTMLElement, controller: BreadcrumbScrollController) => void,
+  callback: (
+    crumbsEl: HTMLElement,
+    controller: BreadcrumbScrollController,
+  ) => void,
 ) {
-  breadcrumbControllerElements.forEach(el => {
+  breadcrumbControllerElements.forEach((el) => {
     const controller = breadcrumbScrollControllers.get(el);
     if (!controller || !el.isConnected) {
       breadcrumbControllerElements.delete(el);
@@ -1735,13 +1793,18 @@ function forEachBreadcrumbController(
 }
 
 /** Fully tears down the controller bookkeeping for a breadcrumb element. */
-function disposeBreadcrumbScrollController(crumbsEl: HTMLElement, win?: Window | null) {
+function disposeBreadcrumbScrollController(
+  crumbsEl: HTMLElement,
+  win?: Window | null,
+) {
   const controller = breadcrumbScrollControllers.get(crumbsEl);
   if (!controller) return;
   if (controller.timer != null && (win ?? controller.timerOwner)) {
     try {
       (win ?? controller.timerOwner)?.clearTimeout(controller.timer);
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
   }
   breadcrumbScrollControllers.delete(crumbsEl);
   breadcrumbControllerElements.delete(crumbsEl);
@@ -1753,10 +1816,17 @@ function disposeBreadcrumbScrollController(crumbsEl: HTMLElement, win?: Window |
 function beginBreadcrumbResizeHold(win?: Window | null) {
   if (breadcrumbResizeLockActive) return;
   breadcrumbResizeLockActive = true;
-  if (breadcrumbResizeUnlockTimer != null && (win ?? breadcrumbResizeUnlockTimerOwner)) {
+  if (
+    breadcrumbResizeUnlockTimer != null &&
+    (win ?? breadcrumbResizeUnlockTimerOwner)
+  ) {
     try {
-      (win ?? breadcrumbResizeUnlockTimerOwner)?.clearTimeout(breadcrumbResizeUnlockTimer);
-    } catch (_err) { /* ignored */ }
+      (win ?? breadcrumbResizeUnlockTimerOwner)?.clearTimeout(
+        breadcrumbResizeUnlockTimer,
+      );
+    } catch (_err) {
+      /* ignored */
+    }
     breadcrumbResizeUnlockTimer = null;
     breadcrumbResizeUnlockTimerOwner = null;
   }
@@ -1770,8 +1840,12 @@ function scheduleBreadcrumbResizeRelease(win: Window | null) {
   if (!win) return;
   if (breadcrumbResizeUnlockTimer != null && breadcrumbResizeUnlockTimerOwner) {
     try {
-      breadcrumbResizeUnlockTimerOwner.clearTimeout(breadcrumbResizeUnlockTimer);
-    } catch (_err) { /* ignored */ }
+      breadcrumbResizeUnlockTimerOwner.clearTimeout(
+        breadcrumbResizeUnlockTimer,
+      );
+    } catch (_err) {
+      /* ignored */
+    }
   }
   breadcrumbResizeUnlockTimerOwner = win;
   breadcrumbResizeUnlockTimer = win.setTimeout(() => {
@@ -1787,14 +1861,22 @@ function endBreadcrumbResizeHold() {
   breadcrumbResizeLockActive = false;
   if (breadcrumbResizeUnlockTimer != null && breadcrumbResizeUnlockTimerOwner) {
     try {
-      breadcrumbResizeUnlockTimerOwner.clearTimeout(breadcrumbResizeUnlockTimer);
-    } catch (_err) { /* ignored */ }
+      breadcrumbResizeUnlockTimerOwner.clearTimeout(
+        breadcrumbResizeUnlockTimer,
+      );
+    } catch (_err) {
+      /* ignored */
+    }
     breadcrumbResizeUnlockTimer = null;
     breadcrumbResizeUnlockTimerOwner = null;
   }
   forEachBreadcrumbController((crumbsEl, controller) => {
     controller.resizeLocked = false;
-    updateBreadcrumbScrollAlignment(crumbsEl, controller.target === "end", true);
+    updateBreadcrumbScrollAlignment(
+      crumbsEl,
+      controller.target === "end",
+      true,
+    );
   });
 }
 
@@ -1853,7 +1935,11 @@ function applyBreadcrumbOverflow(
     if (next?.separator) next.separator.style.display = "none";
   }
   if (hidden.length) {
-    insertBreadcrumbEllipsis(doc, crumbsEl, hidden.map(n => n.seg));
+    insertBreadcrumbEllipsis(
+      doc,
+      crumbsEl,
+      hidden.map((n) => n.seg),
+    );
     overflowActive = true;
   }
   if (isOverflowing()) {
@@ -1878,12 +1964,16 @@ function getBreadcrumbAvailableWidth(doc: Document, crumbsEl: HTMLElement) {
 }
 
 /** Injects an ellipsis crumb that reveals the hidden path segments. */
-function insertBreadcrumbEllipsis(doc: Document, crumbsEl: HTMLElement, segments: PathSeg[]) {
+function insertBreadcrumbEllipsis(
+  doc: Document,
+  crumbsEl: HTMLElement,
+  segments: PathSeg[],
+) {
   if (!segments.length) return;
   const ellipsis = doc.createElement("span");
   ellipsis.className = "zfe-crumb zfe-crumb-ellipsis";
   ellipsis.textContent = "\u2026";
-  ellipsis.title = segments.map(seg => seg.label).join(" > ");
+  ellipsis.title = segments.map((seg) => seg.label).join(" > ");
   ellipsis.tabIndex = 0;
   ellipsis.setAttribute("role", "button");
   const activate = () => toggleBreadcrumbOverflowMenu(ellipsis, segments);
@@ -1906,7 +1996,10 @@ function insertBreadcrumbEllipsis(doc: Document, crumbsEl: HTMLElement, segments
 }
 
 /** Opens or closes the menu containing the hidden breadcrumb segments. */
-function toggleBreadcrumbOverflowMenu(target: HTMLElement, segments: PathSeg[]) {
+function toggleBreadcrumbOverflowMenu(
+  target: HTMLElement,
+  segments: PathSeg[],
+) {
   if (navOverflowMenuAnchor === target) {
     closeBreadcrumbOverflowMenu();
   } else {
@@ -1926,7 +2019,7 @@ function openBreadcrumbOverflowMenu(target: HTMLElement, segments: PathSeg[]) {
   menu.className = "zfe-nav-overflow-menu";
   menu.setAttribute("role", "menu");
   menu.tabIndex = -1;
-  segments.forEach(seg => {
+  segments.forEach((seg) => {
     const item = doc.createElement("button");
     item.className = "zfe-nav-menu-item";
     item.type = "button";
@@ -1990,7 +2083,9 @@ function openBreadcrumbOverflowMenu(target: HTMLElement, segments: PathSeg[]) {
   navOverflowMenuCleanup = () => {
     try {
       menu.remove();
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
     doc.removeEventListener("mousedown", handlePointer, true);
     doc.removeEventListener("contextmenu", handlePointer, true);
     doc.removeEventListener("keydown", handleKey, true);
@@ -2006,7 +2101,9 @@ function closeBreadcrumbOverflowMenu() {
   if (navOverflowMenuCleanup) {
     try {
       navOverflowMenuCleanup();
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
     navOverflowMenuCleanup = null;
     navOverflowMenuAnchor = null;
   }
@@ -2014,21 +2111,27 @@ function closeBreadcrumbOverflowMenu() {
 
 /** Removes the nav strip DOM and associated listeners/styles. */
 function removeNavStrip(doc?: Document) {
-  const documentRef = doc ?? (() => {
-    try {
-      return getDocument();
-    } catch (_err) {
-      return null;
-    }
-  })();
+  const documentRef =
+    doc ??
+    (() => {
+      try {
+        return getDocument();
+      } catch (_err) {
+        return null;
+      }
+    })();
   if (!documentRef) return;
   closeBreadcrumbOverflowMenu();
-  const crumbs = documentRef.getElementById("zfe-nav-breadcrumbs") as HTMLElement | null;
+  const crumbs = documentRef.getElementById(
+    "zfe-nav-breadcrumbs",
+  ) as HTMLElement | null;
   const strip = documentRef.getElementById("zfe-nav-strip");
   if (strip) {
     try {
       strip.remove();
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
   }
   if (crumbs) {
     disposeBreadcrumbScrollController(crumbs, documentRef.defaultView);
@@ -2036,7 +2139,9 @@ function removeNavStrip(doc?: Document) {
   if (navStripCleanup) {
     try {
       navStripCleanup();
-    } catch (_err) { /* ignored */ }
+    } catch (_err) {
+      /* ignored */
+    }
     navStripCleanup = null;
   }
 }
