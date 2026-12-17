@@ -3,6 +3,7 @@
  * feels similar to a filesystem explorer. Responsible for DOM injection,
  * keyboard/mouse handling, resize sync, and scroll compensation.
  */
+import { bindCollectionDropTarget, COLLECTION_DRAG_TYPE } from "../dragDrop";
 import {
   ensureGlobalStyles,
   getCollectionSelectionContext,
@@ -23,11 +24,7 @@ const ENABLE_SCROLLTOP_COMPENSATION = true;
 let folderRows: HTMLElement[] = [];
 let currentGridTemplate = "auto";
 let selectedFolderRow: HTMLElement | null = null;
-let draggingFolderRowID: number | null = null;
 let currentCollectionID: number | null = null;
-let draggingFromItemsPane = false;
-let lastDraggedItemIDs: number[] = [];
-let lastDraggedCollectionID: number | null = null;
 let itemsBodyCleanup: (() => void) | null = null;
 let itemsBodyElement: HTMLElement | null = null;
 let itemsKeyboardTarget: HTMLElement | null = null;
@@ -41,7 +38,6 @@ let extraTopOffsetMeasureHandle: number | null = null;
 let scrollCompensationState: ScrollCompensationState | null = null;
 let columnDescriptors: ColumnDescriptor[] = [];
 const FOLDER_ROW_DROP_HOVER_CLASS = "zfe-folder-row--dragover";
-const COLLECTION_DRAG_MIME = "application/x-zfe-collection-id";
 let forceResetScrollTop = false;
 
 type ColumnDescriptor = {
@@ -331,7 +327,15 @@ function buildFolderRow(
     }
   });
 
-  wireFolderRowDragAndDrop(row, subCol.id, parentCollectionID);
+  bindCollectionDropTarget(
+    row,
+    subCol.id,
+    FOLDER_ROW_DROP_HOVER_CLASS,
+    (kind) => {
+      if (kind === "collection") forceResetScrollTop = true;
+      rerenderTrigger(kind === "collection" ? 200 : 140);
+    },
+  );
   wireFolderRowDragSource(row, subCol.id);
 
   const columnCount = Math.max(columns.length, getCurrentColumnCount());
@@ -372,87 +376,13 @@ function buildFolderRow(
   return row;
 }
 
-function wireFolderRowDragAndDrop(
-  row: HTMLElement,
-  targetCollectionID: number | null,
-  sourceCollectionID: number | null,
-) {
-  if (typeof targetCollectionID !== "number") return;
-
-  const handleEnter = (event: DragEvent) => {
-    if (
-      !canAcceptItemDrag(event) &&
-      !canAcceptCollectionDrag(event, targetCollectionID)
-    )
-      return;
-    event.preventDefault();
-    event.stopPropagation();
-    setDropEffectMove(event);
-    row.classList.add(FOLDER_ROW_DROP_HOVER_CLASS);
-  };
-
-  const handleOver = (event: DragEvent) => {
-    if (
-      !canAcceptItemDrag(event) &&
-      !canAcceptCollectionDrag(event, targetCollectionID)
-    )
-      return;
-    event.preventDefault();
-    event.stopPropagation();
-    setDropEffectMove(event);
-    row.classList.add(FOLDER_ROW_DROP_HOVER_CLASS);
-  };
-
-  const handleLeave = () => {
-    row.classList.remove(FOLDER_ROW_DROP_HOVER_CLASS);
-  };
-
-  const handleDrop = async (event: DragEvent) => {
-    const droppingCollectionID = getDraggedCollectionID(event);
-    const droppingItems = canAcceptItemDrag(event);
-    const allowCollection = canAcceptCollectionDrag(event, targetCollectionID);
-    if (!droppingItems && !allowCollection) return;
-    event.preventDefault();
-    event.stopPropagation();
-    clearFolderRowDropStates();
-    if (allowCollection && droppingCollectionID != null) {
-      try {
-        await moveCollectionToParent(droppingCollectionID, targetCollectionID);
-      } catch (err) {
-        Zotero.logError(err as Error);
-      }
-      return;
-    }
-    if (droppingItems) {
-      const itemIDs = getDraggedItemIDs(event);
-      if (!itemIDs.length) return;
-      try {
-        await moveItemsToCollection(
-          itemIDs,
-          targetCollectionID,
-          sourceCollectionID,
-        );
-      } catch (_err) {
-        /* ignored */
-      }
-    }
-  };
-
-  row.addEventListener("dragenter", handleEnter);
-  row.addEventListener("dragover", handleOver);
-  row.addEventListener("dragleave", handleLeave);
-  row.addEventListener("drop", handleDrop);
-}
-
 function wireFolderRowDragSource(row: HTMLElement, collectionID: number) {
   const handleDragStart = (event: DragEvent) => {
-    draggingFolderRowID = collectionID;
-    lastDraggedCollectionID = collectionID;
     clearFolderRowDropStates();
     try {
       if (event.dataTransfer) {
         event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData(COLLECTION_DRAG_MIME, `${collectionID}`);
+        event.dataTransfer.setData(COLLECTION_DRAG_TYPE, `${collectionID}`);
         event.dataTransfer.setData("text/plain", `${collectionID}`);
       }
     } catch (_err) {
@@ -461,8 +391,6 @@ function wireFolderRowDragSource(row: HTMLElement, collectionID: number) {
   };
 
   const handleDragEnd = () => {
-    draggingFolderRowID = null;
-    lastDraggedCollectionID = null;
     clearFolderRowDropStates();
   };
 
@@ -476,320 +404,10 @@ function clearFolderRowDropStates() {
   );
 }
 
-function setDropEffectMove(event: DragEvent) {
-  const dt = event.dataTransfer;
-  if (!dt) return;
-  try {
-    dt.dropEffect = "move";
-  } catch (_err) {
-    /* ignored */
-  }
-}
-
-function canAcceptItemDrag(event: DragEvent | null): boolean {
-  if (draggingFromItemsPane || lastDraggedItemIDs.length) return true;
-  const dt = event?.dataTransfer;
-  if (dt?.types) {
-    for (const type of Array.from(dt.types)) {
-      const lower = `${type}`.toLowerCase();
-      if (
-        lower.startsWith("zotero/") ||
-        lower.includes("zotero-item") ||
-        lower.includes("zotero/items")
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function canAcceptCollectionDrag(
-  event: DragEvent | null,
-  targetCollectionID: number,
-): boolean {
-  const draggedID = getDraggedCollectionID(event);
-  if (draggedID == null) return false;
-  if (draggedID === targetCollectionID) return false;
-  if (isAncestorCollection(draggedID, targetCollectionID)) return false;
-  return true;
-}
-
-function getDraggedItemIDs(event?: DragEvent | null): number[] {
-  const fromTransfer = extractItemIDsFromDataTransfer(
-    event?.dataTransfer ?? null,
-  );
-  if (fromTransfer.length) return fromTransfer;
-  if (lastDraggedItemIDs.length) return [...lastDraggedItemIDs];
-  return getSelectedItemIDs();
-}
-
-function getDraggedCollectionID(event?: DragEvent | null): number | null {
-  const dt = event?.dataTransfer;
-  const candidateTypes = [
-    COLLECTION_DRAG_MIME,
-    "application/x-zotero-collection-id",
-    "zotero/collection",
-    "text/plain",
-  ];
-  for (const type of candidateTypes) {
-    const id = parseSingleIDFromDT(dt, type);
-    if (id != null) return id;
-  }
-  if (lastDraggedCollectionID != null) return lastDraggedCollectionID;
-  return null;
-}
-
-function parseSingleIDFromDT(
-  dt: DataTransfer | null | undefined,
-  type: string,
-): number | null {
-  if (!dt) return null;
-  try {
-    const raw = dt.getData(type);
-    if (!raw) return null;
-    const parsed = Number(raw.trim());
-    return Number.isFinite(parsed) ? parsed : null;
-  } catch (_err) {
-    return null;
-  }
-}
-
-function extractItemIDsFromDataTransfer(dt: DataTransfer | null): number[] {
-  if (!dt) return [];
-  const seenTypes = new Set<string>();
-  const types = Array.from(dt.types || []);
-
-  // Try every advertised type first.
-  for (const type of types) {
-    seenTypes.add(type);
-    const ids = safelyParseIDs(dt, type);
-    if (ids.length) return ids;
-  }
-
-  // Fallback: known/legacy Zotero types.
-  const candidateTypes = [
-    "zotero/items",
-    "zotero/item",
-    "zotero/items-json",
-    "application/x-zotero-item-ids",
-    "application/x-zotero-items",
-    "application/vnd.zotero.items+json",
-    "application/vnd.zotero.item+json",
-    "text/x-zotero-item",
-    "text/x-zotero-items",
-    "application/json",
-    "text/plain",
-  ];
-  for (const type of candidateTypes) {
-    if (seenTypes.has(type)) continue;
-    const ids = safelyParseIDs(dt, type);
-    if (ids.length) return ids;
-  }
-  return [];
-}
-
-function safelyParseIDs(dt: DataTransfer, type: string): number[] {
-  let raw = "";
-  try {
-    raw = dt.getData(type);
-  } catch (_err) {
-    raw = "";
-  }
-  return parseItemIDPayload(raw);
-}
-
-function parseItemIDPayload(raw: string | null | undefined): number[] {
-  if (!raw) return [];
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (Array.isArray(parsed)) return normalizeItemIDs(parsed);
-    if (parsed && Array.isArray((parsed as any).items)) {
-      return normalizeItemIDs((parsed as any).items);
-    }
-    if (parsed && Array.isArray((parsed as any).ids)) {
-      return normalizeItemIDs((parsed as any).ids);
-    }
-  } catch (_err) {
-    // fall through to text parsing
-  }
-
-  const matches = trimmed.match(/\d+/g);
-  return matches ? normalizeItemIDs(matches) : [];
-}
-
-function getSelectedItemIDs(): number[] {
-  const pane = getPane();
-  if (!pane) return [];
-
-  try {
-    const idsFromPane = pane.getSelectedItems?.(true);
-    if (Array.isArray(idsFromPane)) {
-      return normalizeItemIDs(idsFromPane);
-    }
-  } catch (_err) {
-    // ignored
-  }
-
-  try {
-    const items = pane.getSelectedItems?.();
-    if (Array.isArray(items)) {
-      const ids = items.map((item: any) =>
-        typeof item === "number" ? item : item?.id,
-      );
-      return normalizeItemIDs(ids);
-    }
-  } catch (_err) {
-    // ignored
-  }
-
-  try {
-    const itemsView = pane.itemsView;
-    const idsFromView = itemsView?.getSelectedItems?.(true);
-    if (Array.isArray(idsFromView)) {
-      return normalizeItemIDs(idsFromView);
-    }
-  } catch (_err) {
-    // ignored
-  }
-
-  return [];
-}
-
-function normalizeItemIDs(value: any): number[] {
-  const unique = new Set<number>();
-  const maybeArray = Array.isArray(value) ? value : [value];
-  for (const entry of maybeArray) {
-    const asNumber = typeof entry === "number" ? entry : Number(entry);
-    if (Number.isFinite(asNumber)) unique.add(Math.trunc(asNumber));
-  }
-  return Array.from(unique);
-}
-
-async function moveItemsToCollection(
-  itemIDs: number[],
-  targetCollectionID: number,
-  sourceCollectionID: number | null,
-) {
-  const ids = normalizeItemIDs(itemIDs);
-  if (!ids.length) return;
-
-  const targetCollection = Zotero.Collections.get(targetCollectionID);
-  if (!targetCollection) return;
-
-  const liveSelectedID =
-    getCollectionSelectionContext(getPane()).collection?.id ?? null;
-  const sourceID =
-    (liveSelectedID && liveSelectedID !== targetCollectionID
-      ? liveSelectedID
-      : null) ??
-    (sourceCollectionID && sourceCollectionID !== targetCollectionID
-      ? sourceCollectionID
-      : null);
-
-  const runAdd = async () => {
-    const collectionsAPI = Zotero.Collections as any;
-    if (typeof targetCollection.addItems === "function") {
-      await Promise.resolve(targetCollection.addItems(ids));
-      return;
-    }
-    if (collectionsAPI && typeof collectionsAPI.addItems === "function") {
-      await Promise.resolve(collectionsAPI.addItems(targetCollectionID, ids));
-    }
-  };
-
-  const runRemove = async () => {
-    if (!sourceID) return;
-    await removeItemsFromCollection(ids, sourceID);
-  };
-
-  if (Zotero.DB?.executeTransaction) {
-    await Zotero.DB.executeTransaction(async () => {
-      await runAdd();
-      await runRemove();
-      (Zotero as any).UndoHistory?.stageAction?.(
-        sourceID
-          ? "undo-action-move-to-collection"
-          : "undo-action-add-to-collection",
-        { count: ids.length },
-      );
-    });
-  } else {
-    await runAdd();
-    await runRemove();
-  }
-
-  draggingFromItemsPane = false;
-  lastDraggedItemIDs = [];
-
-  try {
-    rerenderTrigger(140);
-  } catch (_err) {
-    /* ignored */
-  }
-}
-
-async function moveCollectionToParent(
-  collectionID: number,
-  newParentID: number,
-) {
-  if (collectionID === newParentID) return;
-  const collection = Zotero.Collections.get(collectionID);
-  if (!collection) return;
-
-  // Prevent cycles: do not move a collection into its own descendant.
-  if (isAncestorCollection(collectionID, newParentID)) return;
-
-  const currentParent = collection.parentID ?? null;
-  if (currentParent === newParentID) return;
-
-  const parent = Zotero.Collections.get(newParentID);
-  if (!parent || parent.libraryID !== collection.libraryID) return;
-
-  collection.parentID = newParentID;
-  await collection.saveTx({ undoAction: "undo-action-move-collection" } as any);
-
-  try {
-    forceResetScrollTop = true;
-    rerenderTrigger(200);
-  } catch (_err) {
-    /* ignored */
-  }
-}
-
-function isAncestorCollection(
-  ancestorID: number,
-  candidateChildID: number,
-): boolean {
-  if (ancestorID === candidateChildID) return true;
-  let cursor = Zotero.Collections.get(candidateChildID);
-  const safety = new Set<number>();
-  while (cursor && typeof cursor.parentID === "number" && cursor.parentID) {
-    if (safety.has(cursor.parentID)) break;
-    safety.add(cursor.parentID);
-    if (cursor.parentID === ancestorID) return true;
-    cursor = Zotero.Collections.get(cursor.parentID);
-  }
-  return false;
-}
-
 function snapItemsBodyToTop() {
   if (itemsBodyElement) {
     scrollBodyToTop(itemsBodyElement);
   }
-}
-
-async function removeItemsFromCollection(
-  ids: number[],
-  sourceCollectionID: number,
-) {
-  const sourceCollection = Zotero.Collections.get(sourceCollectionID);
-  if (!sourceCollection || typeof sourceCollection.removeItems !== "function")
-    return;
-  await Promise.resolve(sourceCollection.removeItems(ids));
 }
 
 // ========== COLUMN SYNC / OBSERVERS ==========
@@ -1330,33 +948,12 @@ function attachItemsBodyListeners(body: HTMLElement) {
     if (lastFolder) setSelectedFolderRow(lastFolder);
   };
 
-  const handleItemsDragStart = (event: DragEvent) => {
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
-    const row =
-      (target.closest(NATIVE_ROW_SELECTOR) as HTMLElement | null) || null;
-    if (!row) return;
-    draggingFromItemsPane = true;
-    lastDraggedItemIDs = getSelectedItemIDs();
-    clearFolderRowDropStates();
-  };
-
-  const handleItemsDragEnd = (_event: DragEvent) => {
-    draggingFromItemsPane = false;
-    lastDraggedItemIDs = [];
-    clearFolderRowDropStates();
-  };
-
   body.addEventListener("focusin", handleFocusIn, true);
   body.addEventListener("mousedown", handleMouseDown, true);
-  body.addEventListener("dragstart", handleItemsDragStart, true);
-  body.addEventListener("dragend", handleItemsDragEnd, true);
   keydownTarget?.addEventListener("keydown", handleKeyDown, true);
   itemsBodyCleanup = () => {
     body.removeEventListener("focusin", handleFocusIn, true);
     body.removeEventListener("mousedown", handleMouseDown, true);
-    body.removeEventListener("dragstart", handleItemsDragStart, true);
-    body.removeEventListener("dragend", handleItemsDragEnd, true);
     keydownTarget?.removeEventListener("keydown", handleKeyDown, true);
     itemsBodyElement = null;
     itemsKeyboardTarget = null;
@@ -1736,10 +1333,6 @@ export function removeFolderRows() {
   folderRows = [];
   selectedFolderRow = null;
   currentCollectionID = null;
-  draggingFromItemsPane = false;
-  lastDraggedItemIDs = [];
-  draggingFolderRowID = null;
-  lastDraggedCollectionID = null;
   clearFolderRowDropStates();
   detachItemsBodyListeners();
   detachFolderRowsResizeObserver();

@@ -2,6 +2,7 @@
  * Coordinates folder-row rendering with Zotero events. Watches collection changes,
  * debounces rerenders, and exposes lifecycle helpers for the addon hooks.
  */
+import { trackItemDragSource } from "../dragDrop";
 import { getDocument, getPane } from "../env";
 import { updateNavStrip } from "../navigation";
 import {
@@ -18,6 +19,7 @@ import {
 
 let checkInterval: any = null;
 let collectionSelectCleanup: (() => void) | null = null;
+let itemDragCleanup: (() => void) | null = null;
 let rerenderTimer: number | null = null;
 let renderInFlight = false;
 
@@ -110,6 +112,7 @@ export function setupCollectionChangeListener() {
 
   const pane = getPane();
   const hasTreeEvent = attachCollectionSelectionListener(pane);
+  itemDragCleanup = trackItemDragSource(getDocument());
 
   const tree = hasTreeEvent ? null : findCollectionsTreeElement();
   if (!hasTreeEvent && tree) {
@@ -147,6 +150,8 @@ export function setupCollectionChangeListener() {
 
 /** Removes every listener/interval created by `setupCollectionChangeListener`. */
 export function teardownCollectionChangeListener() {
+  itemDragCleanup?.();
+  itemDragCleanup = null;
   if (collectionSelectCleanup) {
     try {
       collectionSelectCleanup();

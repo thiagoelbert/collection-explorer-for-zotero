@@ -48,16 +48,32 @@ export function getSelectedCollectionTreeRows(
     // Fall through to the selection indexes.
   }
 
+  let selectionCount: number | undefined;
   try {
-    const indexes = Array.from(
-      (tree as any)?.selection?.selected ?? [],
-    ) as number[];
-    return indexes
-      .map((index) => (tree as any)?.getRow?.(index))
-      .filter((row): row is Zotero.CollectionTreeRow => !!row);
+    const selected = (tree as any)?.selection?.selected;
+    if (typeof selected?.[Symbol.iterator] === "function") {
+      const indexes = Array.from(selected as Iterable<number>);
+      selectionCount = indexes.length;
+      const rows = indexes.map((index) => (tree as any)?.getRow?.(index));
+      if (rows.every(Boolean)) return rows;
+    }
   } catch (_err) {
-    return [];
+    // Fall through to the legacy pane getter if there is no plural API.
   }
+  if (selectionCount !== undefined && selectionCount !== 1) return [];
+
+  if (
+    typeof pane.getCollectionTreeRows !== "function" &&
+    typeof (tree as any)?.getSelectedRows !== "function"
+  ) {
+    try {
+      const row = pane.getCollectionTreeRow?.();
+      if (row) return [row];
+    } catch (_err) {
+      // The pane may not have a selected row yet.
+    }
+  }
+  return [];
 }
 
 /**

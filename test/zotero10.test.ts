@@ -203,7 +203,7 @@ function clickNavButton(id: string): void {
   button.click();
 }
 
-describe("Collection Explorer on Zotero 10.0.1", function () {
+describe("Collection Explorer on Zotero 10", function () {
   this.timeout(30000);
 
   before(async function () {
@@ -224,8 +224,8 @@ describe("Collection Explorer on Zotero 10.0.1", function () {
     }
   });
 
-  it("loads version 1.2.0 in Zotero 10.0.1", function () {
-    expect(Zotero.version).to.equal("10.0.1");
+  it("loads version 1.2.0 in Zotero 10.0.x", function () {
+    expect(Zotero.version).to.match(/^10\.0\./);
     expect(Zotero.CollectionExplorer?.data?.initialized).to.equal(true);
     expect(Zotero.CollectionExplorer?.data?.config?.addonID).to.equal(
       "collection-explorer@thiago",
@@ -509,6 +509,187 @@ describe("Collection Explorer on Zotero 10.0.1", function () {
       "zfe-nav-strip",
     ) as HTMLElement | null;
     expect(nav?.style.display).to.equal("none");
+  });
+
+  describe("Collection drop targets", function () {
+    let source: Zotero.Collection;
+    let destination: Zotero.Collection;
+    let folderView: Zotero.Collection;
+    let breadcrumbView: Zotero.Collection;
+
+    before(async function () {
+      source = await createCollection("Drag source A");
+      folderView = await createCollection("Folder-row drop view B");
+      destination = await createCollection("Drop destination C", folderView.id);
+      breadcrumbView = await createCollection(
+        "Breadcrumb drop view B",
+        destination.id,
+      );
+    });
+
+    for (const targetKind of ["folder row", "breadcrumb"] as const) {
+      let selectedAtDrop: Zotero.Collection;
+      let item: Zotero.Item;
+
+      describe(`item drops on a ${targetKind}`, function () {
+        before(function () {
+          selectedAtDrop =
+            targetKind === "folder row" ? folderView : breadcrumbView;
+        });
+
+        beforeEach(async function () {
+          item = await addBook(
+            `${targetKind} ${this.currentTest?.title}`,
+            source,
+          );
+          await Zotero.DB.executeTransaction(async () => {
+            await selectedAtDrop.addItems([item.id]);
+          });
+        });
+
+        afterEach(async function () {
+          item.setCollections([]);
+          await item.saveTx();
+        });
+
+        function itemTransfer(): DataTransfer {
+          const transfer = new (
+            getWindow() as any
+          ).DataTransfer() as DataTransfer;
+          transfer.setData("zotero/item", String(item.id));
+          return transfer;
+        }
+
+        async function startItemDrag(
+          ...sourceCollections: Zotero.Collection[]
+        ): Promise<DataTransfer> {
+          const expectedIDs = sourceCollections.map(
+            (collection) => collection.id,
+          );
+          await waitFor(() => {
+            const view = getPane().itemsView;
+            const rows = view.collectionTreeRows as Zotero.CollectionTreeRow[];
+            return (
+              rows.length === expectedIDs.length &&
+              rows.every((row) => expectedIDs.includes((row as any).ref.id)) &&
+              view.getSortedItems(true).includes(item.id)
+            );
+          }, "dragged item and collection context in the native items view");
+
+          const transfer = itemTransfer();
+          // Keep the synthetic drag independent of which item rows are virtualized.
+          const origin = getDocument().createElement("div");
+          getPane().itemsView.domEl.appendChild(origin);
+          try {
+            origin.dispatchEvent(
+              new (getWindow() as any).DragEvent("dragstart", {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: transfer,
+              }),
+            );
+          } finally {
+            origin.remove();
+          }
+          return transfer;
+        }
+
+        async function drop(transfer: DataTransfer): Promise<void> {
+          const pane = getPane();
+          if (pane.getCollectionTreeRows().length > 1) {
+            const tree = pane.collectionsView;
+            tree.selection.select(
+              tree.getRowIndexByID(`C${selectedAtDrop.id}`),
+            );
+          }
+          await selectCollection(selectedAtDrop.id);
+          const selector =
+            targetKind === "folder row"
+              ? `.zfe-folder-row[data-collection-id="${destination.id}"]`
+              : `#zfe-nav-breadcrumbs [data-zfe-collection-id="${destination.id}"]`;
+          const target = getDocument().querySelector(selector);
+          assertCondition(target, `missing ${targetKind} drop target`);
+          target.dispatchEvent(
+            new (getWindow() as any).DragEvent("drop", {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: transfer,
+            }),
+          );
+          // Wait for a membership transaction started synchronously by the drop handler.
+          await Zotero.DB.executeTransaction(async () => {});
+        }
+
+        function expectMemberships(...collections: Zotero.Collection[]) {
+          expect(new Set(item.getCollections())).to.deep.equal(
+            new Set(collections.map((collection) => collection.id)),
+          );
+        }
+
+        it("removes only the original membership after the selection changes from A to B", async function () {
+          await selectCollection(source.id);
+          await drop(await startItemDrag(source));
+          expectMemberships(selectedAtDrop, destination);
+        });
+
+        it("adds the item when the source is unknown", async function () {
+          await drop(itemTransfer());
+          expectMemberships(source, selectedAtDrop, destination);
+        });
+
+        it("adds the item when it was dragged from a multiple-collection view", async function () {
+          await selectCollection(source.id);
+          const pane = getPane();
+          const tree = pane.collectionsView;
+          await tree.expandToCollection(selectedAtDrop.id);
+          tree.selection.toggleSelect(
+            tree.getRowIndexByID(`C${selectedAtDrop.id}`),
+            false,
+          );
+          await waitFor(
+            () => pane.itemsView.collectionTreeRows.length === 2,
+            "multiple collections in the drag source view",
+          );
+          await pane.itemsView.waitForLoad?.();
+          await drop(await startItemDrag(source, selectedAtDrop));
+          expectMemberships(source, selectedAtDrop, destination);
+        });
+
+        it("leaves memberships intact when dropped back onto the verified source", async function () {
+          await Zotero.DB.executeTransaction(async () => {
+            await destination.addItems([item.id]);
+          });
+          await selectCollection(destination.id);
+          await drop(await startItemDrag(destination));
+          expectMemberships(source, selectedAtDrop, destination);
+        });
+
+        it("rejects a multi-collection payload without treating it as an item drag", async function () {
+          const transfer = itemTransfer();
+          transfer.setData(
+            "zotero/collection",
+            `${source.id},${selectedAtDrop.id}`,
+          );
+          await drop(transfer);
+          expect(source.parentID).to.equal(false);
+          expectMemberships(source, selectedAtDrop);
+        });
+
+        it("moves a single collection without changing any item membership", async function () {
+          const collection = await createCollection(
+            `${targetKind} collection to move`,
+          );
+          const transfer = itemTransfer();
+          transfer.setData("zotero/collection", String(collection.id));
+          await drop(transfer);
+          await waitFor(
+            () => collection.parentID === destination.id,
+            "collection reparenting",
+          );
+          expectMemberships(source, selectedAtDrop);
+        });
+      });
+    }
   });
 
   it("does not continuously emit plugin errors", async function () {
