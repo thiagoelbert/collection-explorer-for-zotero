@@ -72,7 +72,8 @@ Select the `.xpi` and restart if prompted.
 
 ## Requirements
 
-- **Zotero**: 7.0.0 through 10.0.x (tested on 7.0.26 and 10.0.1)
+- **Zotero**: 7.0.0 through 10.0.x
+- **Testing**: The v1.2.0 test suite passed on Zotero 10.0.11. Earlier testing used Zotero 7.0.26. The current suite covers Zotero 7 selection behavior with API fixtures.
 - **Windows / macOS / Linux** (UI is platform-agnostic)
 
 ---
