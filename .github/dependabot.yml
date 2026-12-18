@@ -9,6 +9,10 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    ignore:
+      # The config's newer releases pull in @eslint/js 10. Revisit when the ESLint versions align.
+      - dependency-name: "@zotero-plugin/eslint-config"
+        versions: [">=0.6.8"]
     groups:
       all-non-major:
         update-types:
