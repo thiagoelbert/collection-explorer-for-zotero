@@ -82,6 +82,12 @@ Select the `.xpi` and restart if prompted.
 
 PRs welcome!
 
+### Development requirements
+
+Use Node.js 22.18.0 or later in the 22.x line, 24.11.0 or later in the 24.x line, or Node.js 26.0.0 or later to install dependencies and run the development tools. The Node.js range comes from `bumpp`, a dependency of `zotero-plugin-scaffold` 0.9.4.
+
+Dependabot temporarily skips `@zotero-plugin/eslint-config` updates starting at 0.6.8. The proposed 0.6.10 release pulls in `@eslint/js` 10, which declares an optional ESLint 10 peer and triggers an npm warning with ESLint 9. Revisit the exclusion when the lint dependencies support the same ESLint major version. [Dependabot PR #17](https://github.com/thiagoelbert/collection-explorer-for-zotero/pull/17)
+
 ## License
 
 AGPL-3.0 (same as the template). See `LICENSE`.
