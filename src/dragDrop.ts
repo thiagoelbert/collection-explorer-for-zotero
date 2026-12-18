@@ -105,7 +105,7 @@ async function moveCollection(id: number, targetID: number): Promise<boolean> {
 
   const visited = new Set<number>();
   for (
-    let parent = target;
+    let parent: Zotero.Collection | false = target;
     parent;
     parent = Zotero.Collections.get(parent.parentID)
   ) {
