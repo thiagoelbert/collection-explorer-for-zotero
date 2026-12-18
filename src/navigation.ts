@@ -1037,13 +1037,11 @@ function findTreeRowIndex(
   for (let idx = 0; idx < total; idx++) {
     const row = getTreeRowAtIndex(tree, idx);
     if (!row) continue;
-    let match = false;
     try {
-      match = predicate(row, idx);
+      if (predicate(row, idx)) return idx;
     } catch (_err) {
-      match = false;
+      // Ignore rows the predicate cannot inspect.
     }
-    if (match) return idx;
   }
   return -1;
 }
@@ -1062,8 +1060,8 @@ function expandParentCollections(collectionID: number) {
 
     const cv = pane.collectionsView;
     const parentIDs: number[] = [];
-    let current = collection;
-    while (current.parentID) {
+    let current: Zotero.Collection | false = collection;
+    while (current && current.parentID) {
       parentIDs.unshift(current.parentID);
       current = Zotero.Collections.get(current.parentID);
     }
